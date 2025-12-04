@@ -1,0 +1,57 @@
+# GraphQL schema example
+#
+# https://gqlgen.com/getting-started/
+
+# gqlgen の拡張ディレクティブ宣言
+directive @goField(forceResolver: Boolean, name: String) on FIELD_DEFINITION | INPUT_FIELD_DEFINITION
+directive @goModel(model: String, models: [String!]) on OBJECT | INPUT_OBJECT | SCALAR | ENUM | INTERFACE | UNION
+directive @auth on FIELD_DEFINITION
+
+type Todo {
+  id: Int!
+  text: String!
+  done: Boolean!
+  user: User! @goField(forceResolver: true)
+}
+
+type User {
+  id: ID!
+  name: String!
+  todo: [Todo!] @goField(forceResolver:true)
+  }
+
+type TodoConnection{
+  nodes:[Todo!]!
+  totalCount: Int!
+}
+
+type TodoPage{
+  nodes:[Todo!]!
+  nextAfterId: Int
+  hasMore: Boolean!
+}
+
+type Query {
+  todos(limit:Int! = 10, afterId: Int): TodoPage!
+  searchText(searchWord:String!): Todo!
+  users(q:String!):[User!]!
+  csrfToken: String!
+}
+
+input NewTodo {
+  text: String!
+  userId: ID!
+}
+
+input EditTodo{
+  id: Int!
+  text: String
+  done: Boolean
+}
+
+type Mutation {
+  login(email: String!, password:String!): Boolean!
+  logout: Boolean! @auth
+  createTodo(input: NewTodo!): Todo! @auth
+  updateTodo(input: EditTodo!): Todo! @auth
+  deleteTodo(id:Int!): Todo! @auth}

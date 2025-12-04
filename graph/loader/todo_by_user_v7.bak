@@ -1,0 +1,93 @@
+// loader/todos_by_user_model.go
+package loader
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	dl "github.com/graph-gophers/dataloader/v7"
+	"gorm.io/gorm"
+
+	"example.com/go-todo/dbmodel"
+	"example.com/go-todo/graph/model"
+)
+
+const todosByUserModelKey ctxKey = "todosByUserModelKey"
+
+// ミドルウェア：リクエスト毎に Loader を差す
+func WithTodosByUserModel(db *gorm.DB, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ldr := newTodosByUserModelLoader(db)
+		ctx := context.WithValue(r.Context(), todosByUserModelKey, ldr)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// ctx から取り出し
+func TodosByUserModelFromContext(ctx context.Context) *dl.Loader[string, []*model.Todo] {
+	if v := ctx.Value(todosByUserModelKey); v != nil {
+		if l, ok := v.(*dl.Loader[string, []*model.Todo]); ok {
+			return l
+		}
+	}
+	return nil
+}
+
+func newTodosByUserModelLoader(db *gorm.DB) *dl.Loader[string, []*model.Todo] {
+	batchFn := func(ctx context.Context, keys []string) []*dl.Result[[]*model.Todo] {
+		out := make([]*dl.Result[[]*model.Todo], len(keys))
+		if len(keys) == 0 {
+			return out
+		}
+
+		// 1) まとめて取得（JOIN不要）
+		rows, err := queryTodosByUsersModel(ctx, db, keys)
+		if err != nil {
+			for i := range out {
+				out[i] = &dl.Result[[]*model.Todo]{Error: err}
+			}
+			return out
+		}
+
+		// 2) user_id -> []*model.Todo にバケツ分け
+		bucket := make(map[string][]*model.Todo, len(keys))
+		for i := range rows {
+			r := rows[i] // アドレス安定化
+			mt := &model.Todo{
+				ID:   r.ID,
+				Text: r.Text,
+				Done: r.Done,
+				// user フィールドは @goField(forceResolver) なので埋めない
+			}
+			bucket[r.UserID] = append(bucket[r.UserID], mt)
+		}
+
+		// 3) keys の順で返却（ヒットなしは空スライス）
+		for i, k := range keys {
+			slice := bucket[k]
+			if slice == nil {
+				slice = []*model.Todo{}
+			}
+			out[i] = &dl.Result[[]*model.Todo]{Data: slice}
+		}
+		return out
+	}
+
+	return dl.NewBatchedLoader[string, []*model.Todo](
+		batchFn,
+		dl.WithWait[string, []*model.Todo](2*time.Millisecond),
+		dl.WithBatchCapacity[string, []*model.Todo](100),
+	)
+}
+
+// keys（例: ["u1","u2"]）に該当する Todo をまとめて取得
+func queryTodosByUsersModel(ctx context.Context, db *gorm.DB, userIDs []string) ([]dbmodel.Todo, error) {
+	var rows []dbmodel.Todo
+	err := db.WithContext(ctx).
+		Model(&dbmodel.Todo{}).
+		Where("user_id IN ?", userIDs).
+		Order("user_id ASC, id ASC").
+		Find(&rows).Error
+	return rows, err
+}
